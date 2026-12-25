@@ -1,0 +1,7 @@
+scrapling[fetchers]
+markdownify
+feedparser
+httpx
+python-dotenv
+fastapi
+uvicorn

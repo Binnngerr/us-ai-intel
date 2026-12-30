@@ -1,0 +1,84 @@
+name: Antigravity Quota Monitor -> Feishu
+
+on:
+  schedule:
+    # 每小时第 5 分钟巡检一次（避开整点拥堵；UTC 01:05 对应北京时间 09:05）
+    # 配合 DAILY_BRIEF_HOUR=9：
+    #   - 发现新的全量重置 -> 24 小时随时立即推送
+    #   - 无新重置 -> 每天北京时间 09:00 后仅发送 1 次每日简报，其余时段静默跳过
+    - cron: "5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "手动运行模式"
+        required: false
+        default: "normal"
+        type: choice
+        options:
+          - normal
+          - force-brief
+          - dry-run
+          - init-state
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "antigravity-quota-monitor"
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore state.json cache (dedup & daily brief record)
+        uses: actions/cache@v4
+        with:
+          path: antigravity_quota_monitor/state.json
+          key: antigravity-quota-state-${{ github.run_id }}
+          restore-keys: |
+            antigravity-quota-state-
+
+      - name: Run Antigravity quota monitor
+        env:
+          # 使用独立 Secret，避免与主项目的 FEISHU_WEBHOOK_URL 混发到同一个飞书群
+          FEISHU_WEBHOOK_URL: ${{ secrets.ANTIGRAVITY_FEISHU_WEBHOOK_URL }}
+          FEISHU_SECRET: ${{ secrets.ANTIGRAVITY_FEISHU_SECRET }}
+          FEISHU_MSG_TYPE: "interactive"
+          # 每日简报仅在北京时间 09:00 后发送（每小时巡检时避免凌晨推送简报）
+          DAILY_BRIEF_HOUR: "9"
+          # 抓取/解析失败时默认静默记日志不误报；如需发异常告警可改为 "1"
+          ALERT_ON_ERROR: "0"
+          RUN_MODE: ${{ inputs.mode || 'normal' }}
+        run: |
+          if [ "$RUN_MODE" = "dry-run" ]; then
+            echo "Running in dry-run mode (no Feishu push, no state.json write)..."
+            python antigravity_quota_monitor/monitor.py --dry-run --force-brief
+            exit 0
+          fi
+
+          if [ "$RUN_MODE" = "init-state" ]; then
+            echo "Silently initializing state.json..."
+            python antigravity_quota_monitor/monitor.py --init-state
+            exit 0
+          fi
+
+          if [ -z "$FEISHU_WEBHOOK_URL" ]; then
+            echo "::error::未配置仓库 Secret: ANTIGRAVITY_FEISHU_WEBHOOK_URL。请在 GitHub 仓库 Settings -> Secrets and variables -> Actions 中添加你的独立飞书群机器人 Webhook。"
+            exit 1
+          fi
+
+          if [ "$RUN_MODE" = "force-brief" ]; then
+            python antigravity_quota_monitor/monitor.py --force-brief
+          else
+            python antigravity_quota_monitor/monitor.py
+          fi
